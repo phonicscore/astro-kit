@@ -9,6 +9,9 @@
  * opacity took accent links below the 4.5:1 text contrast), the current page
  * the text color it inherits. Ancestors underline on hover. Pass `classes` to
  * match a site's own tokens exactly.
+ *
+ * `label` names the trail for screen readers (the nav's aria-label, default
+ * "Breadcrumb"). A page in another language passes the word in its language.
  */
 interface Crumb {
   name: string;
@@ -16,16 +19,17 @@ interface Crumb {
 }
 interface Props {
   crumbs: Crumb[];
+  label?: string;
   classes?: { link?: string; current?: string; separator?: string };
 }
-const { crumbs, classes = {} } = Astro.props;
+const { crumbs, label = 'Breadcrumb', classes = {} } = Astro.props;
 const last = crumbs.length - 1;
 const link = classes.link ?? 'no-underline hover:underline';
 const current = classes.current ?? '';
 const separator = classes.separator ?? 'opacity-40';
 ---
 
-<nav aria-label="Breadcrumb" class="mb-8 font-mono text-[0.72rem] tracking-[0.02em]">
+<nav aria-label={label} class="mb-8 font-mono text-[0.72rem] tracking-[0.02em]">
   <ol class="m-0 flex list-none flex-wrap items-center gap-x-2.5 gap-y-1 p-0">
     {
       crumbs.map((c, i) =>
