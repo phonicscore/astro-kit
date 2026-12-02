@@ -18,7 +18,7 @@ already wired to the kit.
 | Feeds | `…/lib/rss.js` | `rssResponse()` writes a blog's RSS 2.0 feed from an Astro endpoint, newest post first |
 | `Analytics` | `…/components/Analytics.astro` | Usermaven, cookieless (no banner), production-only, nothing kept in the browser's storage; `src` and `trackingHost` for a proxy on the site's own domain |
 | `track()` | `…/lib/track.js` | Usermaven custom events for goals and funnels (a file opened, a result downloaded); does nothing without `Analytics` |
-| `Breadcrumbs`, `Prose` | `…/components/*.astro` | visible breadcrumb trail; the wrapper for rendered Markdown |
+| `Breadcrumbs`, `Prose` | `…/components/*.astro` | visible breadcrumb trail (`label` names it for screen readers, in the page's language); the wrapper for rendered Markdown |
 | `FromVienna` | `…/components/FromVienna.astro` | the "From Vienna with music" sign-off for the bottom of every page, a link to https://phonicscore.com: `<FromVienna />` on dark grounds, `<FromVienna ink="original" />` on light ones; `class` sizes the link |
 | Base styles | `…/styles/base.css` | underlined text links, long words that break, focus rings, the flyout hover bridge, layout for the content transforms |
 | Content transforms | `…/lib/rehype-content.mjs` | rebuilds image grids, stat rows, cards, media splits and process steps from flat Markdown (applied by the preset) |

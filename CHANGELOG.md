@@ -5,6 +5,14 @@ Versions are git tags, and follow semver: patch = fixes, minor = features
 own code. Sites depend on `#semver:^1.0.0`, so every patch and minor reaches
 them on `npm update` and no major ever does by surprise.
 
+## 1.21.0 — 2026-12-02
+
+- **`components/Breadcrumbs.astro`: a `label` prop.** The trail's name for
+  screen readers (the nav's `aria-label`) was fixed to "Breadcrumb", so a
+  page in another language announced an English word. A site now passes the
+  word in the page's language: `<Breadcrumbs crumbs={…} label="Brotkrumen" />`.
+  Default "Breadcrumb": nothing changes for a site that passes nothing.
+
 ## 1.20.0 — 2026-11-26
 
 - **The contact form's cleanup** (`contactCleanup` in `worker/contact.ts`,
