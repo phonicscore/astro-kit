@@ -23,7 +23,7 @@ already wired to the kit.
 | Base styles | `…/styles/base.css` | underlined text links, long words that break, focus rings, the flyout hover bridge, layout for the content transforms |
 | Content transforms | `…/lib/rehype-content.mjs` | rebuilds image grids, stat rows, cards, media splits and process steps from flat Markdown (applied by the preset) |
 | Helpers | `…/lib/og.js`, `…/lib/i18n.js` | OG-card slugs; UI-string translator and locale-from-path |
-| Usermaven proxy | `…/worker/analytics.ts` | `createAnalyticsProxy({ key })`: the site's `/um/` Worker route to Usermaven, for its own workspace only; a site that proxies its statistics uses this one, never a copy |
+| Usermaven proxy | `…/worker/analytics.ts` | `createAnalyticsProxy({ key })`: the site's `/um/` Worker route to Usermaven, for its own workspace only, with an optional rate limit; a site that proxies its statistics uses this one, never a copy |
 | Contact Worker | `…/worker/contact.ts` + `schema.sql` | POST handler: honeypot, Turnstile, rate limit, D1 log, Resend delivery; `contactCleanup()` for the hourly cron: IP addresses go after a day, stored submissions after 30 days |
 | Family palette | `…/styles/family.css`, `…/styles/themes/<product>.css` | opt-in: the stage every .music site shares, the four product keys, and each product's curtain and light |
 | Dark mode | `…/components/ThemeHead.astro`, `ThemeToggle.astro`, `…/lib/score-scheme.js` | opt-in: light or dark before the first paint (the visitor's pick, else the system), the header toggle, OSMD scores in the site's dark tokens |
@@ -357,7 +357,7 @@ the site's Worker passes them on:
 | Path | Goes to | Answer |
 |---|---|---|
 | `GET /um/lib.js` | `t.usermaven.com/lib.js` | the script, kept a day by Cloudflare and the browser |
-| `POST /um/api/v1/event` | `events.usermaven.com/api/v1/event` | Usermaven's answer, never cached, without cookies |
+| `POST /um/api/v1/event` | `events.usermaven.com/api/v1/event` | for a 2xx Usermaven's answer as JSON, for a 4xx its status, for anything else 502; never cached, never a cookie |
 | `POST /um/api/v1/s2s/event` | `events.usermaven.com/api/v1/s2s/event` | the same, for the script's fallback path |
 | any other `/um/` path | nothing | 404 |
 
@@ -371,20 +371,38 @@ What the proxy does and checks on every event:
   sends the Global Privacy Control signal (`Sec-GPC: 1`) is not counted: the
   proxy answers 204 and forwards nothing.
 - **The site's own workspace only.** Every `token` in the query must be the
-  site's key (at least one), and so must an `api_key` there. The query that
-  goes upstream is written by the Worker: the key and the two policies,
-  nothing else. The body is parsed as JSON (not JSON: 400), so escapes are
-  read as what they say, and every `api_key` in it, at any depth, must be the
-  site's key. Anything else answers 403 and nothing goes upstream.
+  site's key (at least one), and so must an `api_key` there, in whatever case
+  the name is written. The query that goes upstream is written by the Worker:
+  the key and the two policies, nothing else. The body is parsed as JSON (not
+  JSON: 400), so escapes are read as what they say. It has to be one event or
+  a flat list of events, nested at most 32 deep (`MAX_DEPTH`, counting the
+  list and the event; a page view is 3 deep). Each event carries the site's
+  key as its own `api_key`, and every field that names a workspace
+  (`api_key`, `apiKey`, `write_key`, `token`), at any depth, holds the site's
+  key. Anything else answers 403 and nothing goes upstream. What goes
+  upstream is the body as checked, serialized again, so Usermaven reads what
+  was checked: a field written twice can't name another workspace.
 - **Size.** A body over 64 KB answers 413: by its `Content-Length`, and by what
-  is read, whatever the header said.
-- **Failures.** When Usermaven can't be reached, the proxy answers 502 without
-  a body.
+  is read, whatever the header said. So does a request with more than 20
+  events (`MAX_EVENTS`); the script sends up to ten.
+- **Rate limit, optional.** With a rate-limit binding `ANALYTICS_LIMIT` in the
+  env the site passes (`analytics(request, env)`), event requests count per
+  visitor address, an IPv6 address by its /64, and over the limit answer 429
+  with nothing upstream. The script and refused queries don't count. Without
+  the binding there is no limit.
+- **Failures.** A redirect from Usermaven is never followed. When Usermaven
+  can't be reached or answers a 3xx or a 5xx, the proxy answers 502 without a
+  body; a 4xx comes back as its status, without Usermaven's body. None of
+  Usermaven's own pages ever comes back under the site's domain.
+- **Headers.** Every answer carries `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: default-src 'none'; sandbox` (`PROXY_HEADERS`),
+  whatever the site's `headers` say: nothing the proxy answers is a page.
 
 An event the script sends passes as it is: a JSON array of events whose
 `api_key` is the site's key, posted with the site's `token`, goes upstream
-byte for byte. `test/analytics.test.mjs` holds the proxy to all of this, with
-a page view captured from a built page.
+with the same bytes (serializing it again changes nothing).
+`test/analytics.test.mjs` holds the proxy to all of this, with a page view
+captured from a built page.
 
 In the site:
 
@@ -403,7 +421,14 @@ export const { isAnalyticsPath, analytics } = createAnalyticsProxy({
 // worker/index.ts, before the site's other routes
 import { analytics, isAnalyticsPath } from './analytics';
 
-if (isAnalyticsPath(url.pathname)) return analytics(request);
+if (isAnalyticsPath(url.pathname)) return analytics(request, env);
+```
+
+```jsonc
+// wrangler.jsonc, optional: event requests per visitor address and minute
+"ratelimits": [
+  { "name": "ANALYTICS_LIMIT", "namespace_id": "…", "simple": { "limit": 60, "period": 60 } }
+]
 ```
 
 ```astro
@@ -412,6 +437,12 @@ if (isAnalyticsPath(url.pathname)) return analytics(request);
 
 - `key` is the workspace key, public (it is in every page). The kit holds no
   key.
+- `env` is optional: without it, or without `ANALYTICS_LIMIT` in it, nothing
+  is counted. The binding's `namespace_id` is a number no other rate limit in
+  the Cloudflare account uses, since Workers that share a namespace share its
+  counts. 60 a minute leaves room for many visitors behind one address (a
+  school, an office): the script sends one request per batch of up to ten
+  events.
 - `headers` are set on every answer the proxy builds, because
   `public/_headers` reaches only what the static assets serve. Leave it out
   and the answers carry the kit's baseline security headers, the same as its

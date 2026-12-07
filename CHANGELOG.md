@@ -5,6 +5,42 @@ Versions are git tags, and follow semver: patch = fixes, minor = features
 own code. Sites depend on `#semver:^1.0.0`, so every patch and minor reaches
 them on `npm update` and no major ever does by surprise.
 
+## 1.22.0 — 2026-12-07
+
+- **The Usermaven proxy checks what opensheetmusicdisplay.org's own copy
+  checks** (`worker/analytics.ts`; Thomas, 2026-12-07: harden the kit first,
+  so every site gets it on its next update, then move that site onto it).
+  Events the script sends pass as before, with the same bytes; what changes
+  is what else gets through:
+  - The body is one event or a flat list of at most 20 (`MAX_EVENTS`, more:
+    413). Each event carries the site's key as its own `api_key`, and every
+    field that names a workspace (`api_key`, `apiKey`, `write_key`, `token`)
+    holds the site's key, at any depth; anything else answers 403. A `token`
+    or `api_key` in the query counts in whatever case its name is written.
+    A site whose own events (`track()`) use one of those four names as a
+    property would lose them: rename the property.
+  - A body nested more than 32 deep (`MAX_DEPTH`; a page view is 3) answers
+    403. A fix as well: the check walks the body, and a very deep one ran it
+    out of stack, so the Worker failed instead of refusing it.
+  - What goes upstream is the checked body, serialized again, so Usermaven
+    reads what was checked.
+  - Usermaven's redirects are never followed. A 2xx comes back as JSON with
+    `Cache-Control: no-store`, a 4xx as its status without Usermaven's body,
+    a 3xx or 5xx as 502. The script comes back only from a 200: Usermaven's
+    404 stays a 404, anything else is 502.
+  - Every answer carries `X-Content-Type-Options: nosniff` and
+    `Content-Security-Policy: default-src 'none'; sandbox` (`PROXY_HEADERS`),
+    whatever the site's `headers` say.
+  - **An optional rate limit:** `analytics(request, env)` with a rate-limit
+    binding `ANALYTICS_LIMIT` counts event requests per visitor address (an
+    IPv6 address by its /64) and answers 429 over the limit, with nothing
+    upstream. A site that keeps calling `analytics(request)` counts nothing.
+- **`worker/rate-limit.ts`:** `limitKey()` and the `RateLimit` type, shared by
+  the newsletter and the proxy; `worker/newsletter.ts` still exports both. One
+  fix on the way: an IPv4 address written as IPv6 (`::ffff:198.51.100.4`)
+  counts as that IPv4 address, where before all such addresses shared one
+  count.
+
 ## 1.21.0 — 2026-12-02
 
 - **`components/Breadcrumbs.astro`: a `label` prop.** The trail's name for
