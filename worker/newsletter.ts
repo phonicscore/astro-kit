@@ -54,11 +54,11 @@
  * replaced, so nothing reaches Tarvent.
  */
 import { BASELINE_SECURITY_HEADERS } from './analytics.ts';
+import { limitKey, type RateLimit } from './rate-limit.ts';
 
-/** A Cloudflare rate-limit binding (wrangler.jsonc `ratelimits`). */
-export interface RateLimit {
-  limit(options: { key: string }): Promise<{ success: boolean }>;
-}
+// Both lived here before the Usermaven proxy counted visitors too (worker/rate-limit.ts).
+export { limitKey };
+export type { RateLimit };
 
 export interface NewsletterEnv {
   TARVENT_API_KEY?: string;
@@ -121,18 +121,6 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 /** An address in a log line becomes this, so Workers Logs never keep one. */
 export const redact = (text: string): string => text.replace(/[^\s@"'<>(),;:]+@[^\s@"'<>(),;:]+/g, '<address>');
-
-/** The key a sign-up counts against: the IPv4 address, or the first 64 bits of an IPv6 one. */
-export function limitKey(ip: string): string {
-  if (!ip.includes(':')) return ip;
-  const [head, tail = ''] = ip.toLowerCase().split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const groups = ip.includes('::')
-    ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
-    : left;
-  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
-}
 
 /** The sign-ups one run reminds: the full hour `remindAfterHours` before the run's own hour. */
 export function reminderWindow(scheduledTime: number, remindAfterHours = 24): { from: number; to: number } {
