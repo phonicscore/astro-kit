@@ -27,7 +27,7 @@ already wired to the kit.
 | Contact Worker | `…/worker/contact.ts` + `schema.sql` | POST handler: honeypot, Turnstile, rate limit, D1 log, Resend delivery; `contactCleanup()` for the hourly cron: IP addresses go after a day, stored submissions after 30 days |
 | Family palette | `…/styles/family.css`, `…/styles/themes/<product>.css` | opt-in: the stage every .music site shares, the four product keys, and each product's curtain and light |
 | Dark mode | `…/components/ThemeHead.astro`, `ThemeToggle.astro`, `…/lib/score-scheme.js` | opt-in: light or dark before the first paint (the visitor's pick, else the system), the header toggle, OSMD scores in the site's dark tokens |
-| Newsletter | `…/components/NewsletterForm.astro`, `…/worker/newsletter.ts` | the footer sign-up for a site's Tarvent audience with double opt-in, the notice that says to confirm (and to look in the spam folder), one reminder for whoever hasn't confirmed a day later, and the deletion of sign-ups still unconfirmed after 30 days |
+| Newsletter | `…/components/NewsletterForm.astro`, `…/worker/newsletter.ts` | the footer sign-up for a site's Tarvent audience with double opt-in, the notice that says to confirm (and to look in the spam folder), optionally first as a dialog that waits for its button, one reminder for whoever hasn't confirmed a day later, and the deletion of sign-ups still unconfirmed after 30 days; only the form's script signs anyone up |
 | Languages | `…/components/LanguageMenu.astro`, `…/worker/language.ts` | opt-in: the header's language menu (a pick is kept in the `lang` cookie) and the Worker that sends each visitor to their language |
 | Sticky header | `…/components/StickyHeader.astro`, `…/lib/sticky-header.js` | the header element that stays at the top while the page scrolls, the scroll padding that keeps headings and focus below it, `--sticky-header-h` and `visibleTop()` for the site's other sticky bars and scrolling scripts |
 
@@ -514,7 +514,7 @@ never confirmed (Thomas, 2026-11-26).
 
 | Part | Import | What it does |
 |---|---|---|
-| `NewsletterForm` | `…/components/NewsletterForm.astro` | one email field and a button; after the sign-up a notice in its place: confirm with the link in the mail, look in the spam folder |
+| `NewsletterForm` | `…/components/NewsletterForm.astro` | one email field and a button; after the sign-up a notice in its place: confirm with the link in the mail, look in the spam folder; with `texts.dialogButton` the notice comes first as a dialog over the page, with the typed address, until its button is pressed |
 | `createNewsletter` | `…/worker/newsletter.ts` | `POST /api/newsletter` puts the address into the site's Tarvent audience; `newsletterCron()` is the hourly reminder and cleanup |
 
 What happens:
@@ -522,16 +522,21 @@ What happens:
 1. The visitor types an address. The form posts it with the page's language
    and a field people don't see (`website`, the honeypot).
 2. The Worker checks it: POST only, from the site itself, at most 16 KB, an
-   address, the honeypot, and the rate limit if the site binds one. Then it
-   calls Tarvent's `createContact` in the site's audience with the language
-   and the visitor's IPv4 address.
+   address, the honeypot, sent by the form's script (it asks for JSON), and
+   the rate limit if the site binds one. Then it calls Tarvent's
+   `createContact` in the site's audience with the language and the
+   visitor's IPv4 address.
 3. The audience requires double opt-in, so Tarvent mails the confirm link.
    The mail's text and sender, and the page its link opens, are set in
    Tarvent.
 4. The form puts the notice where the field was and moves the focus to it,
    so a screen reader reads it at once. The notice says to click the link in
    the mail and to look in the spam folder, and names the sender (Thomas,
-   2026-11-26: that message has to stand out). Usermaven gets
+   2026-11-26: that message has to stand out). With `texts.dialogButton` the
+   same words come first in a dialog over the page, with the address that
+   was typed, and stay until its button ("OK, I'll check my inbox and spam
+   folder") or Escape closes it; then the notice in the page gets the focus
+   (Thomas, 2026-12-08: people don't read the hint). Usermaven gets
    `newsletter_signup_sent` with the page's language.
 5. Once an hour `newsletterCron()` runs two steps. `doiReminder()` looks for
    the sign-ups of one hour, 24 to 25 hours ago, that are still unconfirmed,
@@ -551,7 +556,19 @@ The answers are JSON for the form's script: `{"ok":true}`, or `{"ok":false}`
 with an `error` (`invalid`, `rate`, `failed`, `origin`, `method`). An address
 that is already in the audience gets the same `{"ok":true}` as a new one, so
 the form never tells whether someone is subscribed, and so does a filled
-honeypot, which sends nothing. No log line holds an address.
+honeypot, which sends nothing. So does a post that doesn't ask for JSON: only
+the form's script does (`fromFormScript`), and each such post writes one
+`newsletter: dropped` line. No log line holds an address.
+
+**Why the script check** (2026-12-08): bots signed strangers' addresses up on
+several sites at once, the same address on sawti.app, practicebird.com and
+opensheetmusicdisplay.org within days, mostly in bursts of 50 a day. Of 142
+posts to opensheetmusicdisplay.org's endpoint from 3 to 8 December, one came
+from the form's script (our own test); the rest were the form posted without
+it and scripts of their own, from hosting networks. Those strangers got
+confirm mails and the reminder they never asked for, and mail filters that
+open every link in a mail "confirmed" a few of them, seconds after a mail
+went out.
 
 In the site:
 
@@ -595,8 +612,12 @@ import NewsletterForm from '@phonicscore/astro-kit/components/NewsletterForm.ast
     sentText: "We've sent you an email with a link. Click it to confirm. Not in your inbox in a few minutes? Look in your spam folder: it comes from newsletter@email.example.com.",
     failed: "That didn't work. Please try again in a moment.",
     invalid: 'Please check the email address.',
+    dialogButton: "OK, I'll check my inbox and spam folder",
   }}
-  classes={{ row: '…', input: '…', button: '…', status: '…', sent: '…', icon: '…', sentTitle: '…', sentText: '…' }}
+  classes={{
+    row: '…', input: '…', button: '…', status: '…', sent: '…', icon: '…', sentTitle: '…', sentText: '…',
+    dialog: 'rounded-2xl bg-white text-navy backdrop:bg-navy/80', dialogButton: '…',
+  }}
 >
   <p>You'll get a link to confirm, and you can unsubscribe any time. <a href="/privacy/">Privacy</a></p>
 </NewsletterForm>
@@ -622,8 +643,23 @@ import NewsletterForm from '@phonicscore/astro-kit/components/NewsletterForm.ast
 - **Deleting.** `deleteUnconfirmedAfterDays` (default 30) sets when a
   sign-up that was never confirmed goes; 0 keeps them. It has to come after
   the reminder.
-- **Without JavaScript** the form posts as a plain form and the visitor sees
-  the Worker's JSON answer: the sign-up works, the notice doesn't show.
+- **Without JavaScript** the form posts as a plain form, and the Worker
+  answers `{"ok":true}` without signing anyone up (see "Why the script
+  check"). In December 2026 only bots posted that way.
+- **The dialog.** It shows only when the site passes `texts.dialogButton`.
+  Its icon, title and text take the notice's classes (`icon`, `sentTitle`,
+  `sentText`); the address takes `dialogEmail` (bold by default) and the
+  button `dialogButton` (default: the form's `button`). `classes.dialog` gives
+  the box its colours, corners and padding, and `backdrop:…` the page behind
+  it. The kit stacks the parts in a column, centres the box (Tailwind's reset
+  takes the browser's `margin: auto` away), keeps it at most 32rem wide and
+  2rem narrower than the screen, and keeps it hidden until it opens, whatever
+  display class it gets. It is a modal `<dialog>` with
+  `role="alertdialog"`, named by its title and described by the address and
+  the text; the button is its only control, so it gets the focus. Clicking
+  the page behind it does nothing. In a right-to-left page the address stays
+  left to right (`<bdi>`). A dialog inside a dark footer usually needs its own
+  focus ring colour, such as `[&_:focus-visible]:outline-…`.
 - **The privacy page** says it in the site's words: Tarvent Inc. keeps the
   address for us, double opt-in, the one reminder, the deletion after 30
   days, what each newsletter counts.

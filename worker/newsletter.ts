@@ -25,6 +25,16 @@
  * the same {"ok":true} as a new one, so the form never tells whether someone
  * is subscribed. A filled honeypot gets {"ok":true} and nothing happens.
  *
+ * Only the form's script signs anyone up: it asks for JSON (`Accept:
+ * application/json`), and a post that doesn't gets the same quiet
+ * {"ok":true} and nothing happens. In December 2026 bots signed strangers'
+ * addresses up on several sites at once, by posting the form without its
+ * script or by posting to the endpoint directly: of 142 posts to
+ * opensheetmusicdisplay.org's endpoint from 3 to 8 December, one came from
+ * the script, and it was ours. The strangers got confirm mails they never
+ * asked for; mail filters that open every link confirmed some of them.
+ * Each dropped post writes one `newsletter: dropped` line (never the address).
+ *
  *   // worker/newsletter.ts in a site
  *   import { createNewsletter } from '@phonicscore/astro-kit/worker/newsletter.ts';
  *   import { locales } from '../src/i18n/locales';
@@ -160,6 +170,14 @@ const DELETE = 'mutation($i:DeleteContactInput!){ deleteContact(input:$i) }';
 const configured = (env: NewsletterEnv) =>
   Boolean(env.TARVENT_API_KEY && env.TARVENT_ACCOUNT_ID && env.TARVENT_AUDIENCE_ID);
 
+/**
+ * True when the form's script sent the sign-up (lib/newsletter-form.js asks for
+ * JSON). A form posted without the script asks for HTML, and the bots' own
+ * scripts asked for anything (see the top of this file).
+ */
+export const fromFormScript = (request: Request): boolean =>
+  (request.headers.get('Accept') ?? '').toLowerCase().includes('application/json');
+
 /** One GraphQL call; the answer's `data`, or an Error with Tarvent's messages. */
 async function tarvent<T>(env: NewsletterEnv, query: string, variables: Record<string, unknown>): Promise<T> {
   const res = await fetch(TARVENT_GRAPHQL, {
@@ -244,6 +262,11 @@ export function createNewsletter(options: NewsletterOptions): Newsletter {
     if (!form) return answer({ ok: false, error: 'invalid' }, 400);
     // A field people don't see: bots that fill every field get a quiet "ok".
     if (form.website) return answer({ ok: true });
+    // Only the form's script asks for JSON; bots posting the form without it get the same quiet "ok".
+    if (!fromFormScript(request)) {
+      console.log('newsletter: dropped a sign-up that did not come from the form\'s script');
+      return answer({ ok: true });
+    }
 
     const email = (form.email ?? '').trim();
     if (email.length > 320 || !EMAIL.test(email)) return answer({ ok: false, error: 'invalid' }, 400);

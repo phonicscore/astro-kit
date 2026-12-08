@@ -8,8 +8,9 @@
  * each GraphQL request is recorded and answered by a stand-in.
  *
  * They hold the sign-up to what the form relies on (one address, the page's
- * language, the same "ok" for a known address, nothing sent for bots, other
- * sites or bodies over the limit) and the reminder to its one rule: each
+ * language, the same "ok" for a known address, nothing sent for bots, for
+ * posts that didn't come from the form's script, other sites or bodies over
+ * the limit) and the reminder to its one rule: each
  * unconfirmed sign-up gets the confirm mail once, 24 to 25 hours later, and
  * Tarvent is never asked to mail or tag without the contacts' ids, because
  * without them it acts on the whole audience. The cleanup deletes only
@@ -138,11 +139,18 @@ test('an IPv6 visitor signs up without an IP address (Tarvent takes IPv4 only)',
 
 test('JSON and urlencoded bodies work too', async () => {
   const body = JSON.stringify({ email: 'reader@example.com', lang: 'ar' });
-  const a = await newsletter(new Request(SITE + '/api/newsletter', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), ENV);
+  const a = await newsletter(
+    new Request(SITE + '/api/newsletter', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }),
+    ENV
+  );
   assert.deepEqual(await a.json(), { ok: true });
   assert.equal(sent[0].variables.i.language, 'ar');
   const b = await newsletter(
-    new Request(SITE + '/api/newsletter', { method: 'POST', body: new URLSearchParams({ email: 'reader@example.com', lang: 'en' }) }),
+    new Request(SITE + '/api/newsletter', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: new URLSearchParams({ email: 'reader@example.com', lang: 'en' }),
+    }),
     ENV
   );
   assert.deepEqual(await b.json(), { ok: true });
@@ -202,16 +210,64 @@ test('a filled honeypot gets a quiet "ok" and nothing is sent', async () => {
   assert.equal(sent.length, 0);
 });
 
+test('a post that is not from the form\'s script gets a quiet "ok", nothing is sent, and one line is logged', async () => {
+  // What reached opensheetmusicdisplay.org's endpoint from 3 to 8 December 2026: the form posted
+  // without its script (as a page, urlencoded or multipart) and bot scripts that ask for anything.
+  const page = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8';
+  const urlencoded = (accept) =>
+    newsletter(
+      new Request(SITE + '/api/newsletter', {
+        method: 'POST',
+        headers: { origin: SITE, ...(accept ? { accept } : {}) },
+        body: new URLSearchParams({ lang: 'en', website: '', email: 'stranger@example.com' }),
+      }),
+      ENV
+    );
+  const answers = [
+    await urlencoded(page),
+    await urlencoded('*/*'),
+    await urlencoded(''),
+    await signup({}, { headers: { accept: page } }),
+    await signup({}, { headers: { accept: '*/*' } }),
+  ];
+  for (const res of answers) {
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true });
+  }
+  assert.equal(sent.length, 0);
+  assert.equal(logs.length, answers.length);
+  for (const line of logs) {
+    assert.match(line, /^newsletter: dropped/);
+    assert.doesNotMatch(line, /@/);
+  }
+});
+
+test('the script\'s Accept header is what counts, in any case', async () => {
+  for (const accept of ['application/json', 'Application/JSON', 'application/json, text/plain, */*']) {
+    const res = await json(await signup({}, { headers: { accept } }));
+    assert.deepEqual(res.body, { ok: true });
+  }
+  assert.equal(sent.length, 3);
+  assert.deepEqual(logs, []);
+});
+
 test('an unusable address answers "invalid" and nothing is sent', async () => {
   for (const email of ['', 'reader', 'reader@example', 'a b@example.com', `${'a'.repeat(310)}@example.com`]) {
     const res = await json(await signup({ email }));
     assert.equal(res.status, 400, email);
     assert.deepEqual(res.body, { ok: false, error: 'invalid' });
   }
-  const noField = await newsletter(new Request(SITE + '/api/newsletter', { method: 'POST', body: new URLSearchParams({ lang: 'en' }) }), ENV);
+  const noField = await newsletter(
+    new Request(SITE + '/api/newsletter', { method: 'POST', headers: { accept: 'application/json' }, body: new URLSearchParams({ lang: 'en' }) }),
+    ENV
+  );
   assert.equal(noField.status, 400);
   const broken = await newsletter(
-    new Request(SITE + '/api/newsletter', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"email":' }),
+    new Request(SITE + '/api/newsletter', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: '{"email":',
+    }),
     ENV
   );
   assert.equal(broken.status, 400);

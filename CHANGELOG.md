@@ -5,6 +5,26 @@ Versions are git tags, and follow semver: patch = fixes, minor = features
 own code. Sites depend on `#semver:^1.0.0`, so every patch and minor reaches
 them on `npm update` and no major ever does by surprise.
 
+## 1.23.0 — 2026-12-08
+
+- **Only the form's script signs anyone up** (`worker/newsletter.ts`,
+  `fromFormScript`). The script asks for JSON (`Accept: application/json`);
+  a post that doesn't gets the same quiet `{"ok":true}` as a filled honeypot,
+  reaches nothing, and writes one `newsletter: dropped` line. Bots had been
+  signing strangers' addresses up on several sites at once: of 142 posts to
+  opensheetmusicdisplay.org's endpoint from 3 to 8 December, one came from
+  the script, and it was ours. Nothing changes for a site's code; a visitor
+  without JavaScript can no longer sign up (README, "Why the script check").
+- **The notice as a dialog** (`components/NewsletterForm.astro`,
+  `lib/newsletter-form.js`; Thomas, 2026-12-08: people don't read the hint
+  about the spam folder). With the new `texts.dialogButton` ("OK, I'll check
+  my inbox and spam folder"), the sign-up opens a modal dialog with the
+  notice's title and text and the address that was typed, and it stays until
+  that button or Escape closes it; then the notice in the page gets the focus,
+  as before. New classes `dialog`, `dialogEmail` and `dialogButton`. A site
+  that doesn't pass `dialogButton` renders no dialog; only the kit's
+  stylesheet gains the dialog's rules.
+
 ## 1.22.0 — 2026-12-07
 
 - **The Usermaven proxy checks what opensheetmusicdisplay.org's own copy

@@ -13,14 +13,22 @@
  * Usermaven event `newsletter_signup_sent` with the page's language. A
  * failure is read out below the field, and the button works again.
  *
+ * With `texts.dialogButton` the notice first comes as a dialog over the page,
+ * with the address the visitor typed, and stays until its one button is
+ * pressed: "OK, I'll check my inbox and spam folder" (Thomas, 2026-12-08:
+ * people don't read the hint). Escape closes it too. Then the focus goes to
+ * the notice in the page, which stays. Without `dialogButton`, only the notice.
+ *
  * The site passes the words in the page's language through `texts`, and the
  * look through `classes`. The slot holds the note under the form, such as
  * "You'll get a link to confirm" with the privacy link. The kit's rules only
  * keep the trap field out of sight, the notice out of sight until it is
  * used, the empty status line out of the page and the mail icon at 2rem
- * unless `classes.icon` sizes it. Those rules have no specificity and sit in
- * the components layer: above Tailwind's reset, below anything the site
- * writes.
+ * unless `classes.icon` sizes it. The dialog gets a plain box from the kit
+ * (a column with gaps, padding, a width that fits a phone, a dark backdrop)
+ * and stays hidden until it opens, whatever `classes.dialog` says; the site
+ * gives it its colours. Those rules have no specificity and sit in the
+ * components layer: above Tailwind's reset, below anything the site writes.
  */
 interface Props {
   /** The page's language: one of the `locales` the site gave the Worker. */
@@ -39,6 +47,12 @@ interface Props {
     failed: string;
     /** When the Worker refused the address: "Please check the email address." */
     invalid: string;
+    /**
+     * The dialog's one button: "OK, I'll check my inbox and spam folder". With
+     * it, the notice first shows as a dialog with the address in it; without
+     * it, only in the page.
+     */
+    dialogButton?: string;
   };
   /** The Worker's POST target. Default: /api/newsletter */
   endpoint?: string;
@@ -57,6 +71,16 @@ interface Props {
     icon?: string;
     sentTitle?: string;
     sentText?: string;
+    /**
+     * The dialog's box: colours, corners, padding, and `backdrop:…` for the page
+     * behind it. Its icon and two lines take `icon`, `sentTitle` and `sentText`.
+     * A display class here does nothing: the kit shows it only while it is open.
+     */
+    dialog?: string;
+    /** The address in the dialog (bold by default). */
+    dialogEmail?: string;
+    /** The dialog's button. Default: the classes of the form's button. */
+    dialogButton?: string;
   };
 }
 
@@ -110,6 +134,46 @@ const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', clas
     <p class={classes.sentTitle}>{texts.sentTitle}</p>
     <p class={classes.sentText}>{texts.sentText}</p>
   </div>
+  {
+    texts.dialogButton && (
+      <dialog
+        class={classes.dialog}
+        data-newsletter-dialog
+        role="alertdialog"
+        aria-labelledby={`${id}-dialog-title`}
+        aria-describedby={`${id}-dialog-email ${id}-dialog-text`}
+      >
+        <svg
+          class={classes.icon}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
+        </svg>
+        {/* A paragraph like the notice's, not a heading: a site's own heading rules stay out of it. */}
+        <p id={`${id}-dialog-title`} class={classes.sentTitle}>
+          {texts.sentTitle}
+        </p>
+        {/* The address the visitor typed, kept left to right in a right-to-left page. */}
+        <p id={`${id}-dialog-email`} class={classes.dialogEmail} data-newsletter-dialog-email>
+          <bdi />
+        </p>
+        <p id={`${id}-dialog-text`} class={classes.sentText}>
+          {texts.sentText}
+        </p>
+        {/* The dialog's only control, so showModal() focuses it. */}
+        <button type="button" class={classes.dialogButton ?? classes.button} data-newsletter-dialog-close>
+          {texts.dialogButton}
+        </button>
+      </dialog>
+    )
+  }
   <slot />
 </form>
 
@@ -132,6 +196,43 @@ const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', clas
     :where([data-newsletter-sent] > svg) {
       width: 2rem;
       height: 2rem;
+    }
+    /* The dialog: hidden until it opens, whatever display the site gives it. */
+    :where([data-newsletter-dialog]:not([open])) {
+      display: none !important;
+    }
+    :where([data-newsletter-dialog][open]) {
+      box-sizing: border-box;
+      /* Centred over the page: Tailwind's reset takes the browser's margin: auto away. */
+      inset: 0;
+      margin: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.75rem;
+      width: min(32rem, calc(100% - 2rem));
+      max-height: calc(100% - 2rem);
+      overflow: auto;
+      padding: 1.5rem;
+    }
+    :where([data-newsletter-dialog] > *) {
+      margin: 0;
+    }
+    :where([data-newsletter-dialog] > svg) {
+      flex: none;
+      width: 2.5rem;
+      height: 2.5rem;
+    }
+    :where([data-newsletter-dialog-email]) {
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }
+    :where([data-newsletter-dialog] > button) {
+      align-self: stretch;
+      margin-top: 0.5rem;
+    }
+    :where([data-newsletter-dialog])::backdrop {
+      background: rgb(0 0 0 / 0.6);
     }
   }
 </style>
