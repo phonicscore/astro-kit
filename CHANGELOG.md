@@ -5,6 +5,29 @@ Versions are git tags, and follow semver: patch = fixes, minor = features
 own code. Sites depend on `#semver:^1.0.0`, so every patch and minor reaches
 them on `npm update` and no major ever does by surprise.
 
+## 1.24.0 — 2026-12-09
+
+- **Turnstile for the newsletter, opt-in** (`worker/newsletter.ts`,
+  `components/NewsletterForm.astro`, `lib/newsletter-form.js`). The script
+  check of 1.23.0 held for a few hours: from 8 December a bot drove a real
+  browser, which runs the script, and signed 25 strangers up on
+  practicebird.com and 22 on osmd-wp.com within a day, 21 of them on both
+  (and filled practicebird.com's contact form 26 times with "Test User").
+  A site turns Turnstile on with two things: the form's new
+  `turnstileSiteKey` (its public site key) and the Worker secret
+  `TURNSTILE_SECRET_KEY`. Then a sign-up needs a token siteverify passed;
+  without one the answer is `{"ok":false,"error":"challenge"}`, nothing
+  reaches Tarvent, and one `newsletter: refused` line is written. The check
+  fails closed: siteverify unreachable refuses too. The form loads
+  Turnstile's script only when the visitor first touches it, keeps the
+  widget out of sight unless Turnstile asks for a click, and waits for the
+  check when the button is pressed early. New: `texts.challenge` (default:
+  `texts.failed`) and `classes.turnstile`. A site that passes neither key
+  changes nothing.
+- **`worker/turnstile.ts`** (`verifyTurnstile`, `TURNSTILE_FIELD`) and
+  **`lib/turnstile.js`** (`turnstileWidget`): the server check and the lazy
+  widget, for a site's own forms too.
+
 ## 1.23.0 — 2026-12-08
 
 - **Only the form's script signs anyone up** (`worker/newsletter.ts`,

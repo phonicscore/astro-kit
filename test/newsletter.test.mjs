@@ -16,7 +16,9 @@
  * without them it acts on the whole audience. The cleanup deletes only
  * contacts that are still unconfirmed 30 days after their sign-up, one id per
  * call, and checks each contact again, so a filter Tarvent ignored could
- * never delete a confirmed subscriber.
+ * never delete a confirmed subscriber. With a TURNSTILE_SECRET_KEY, nobody
+ * signs up without a token siteverify passed, and a check that can't run
+ * refuses.
  */
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -31,6 +33,7 @@ import {
   redact,
   reminderWindow,
 } from '../worker/newsletter.ts';
+import { MAX_TOKEN, SITEVERIFY, verifyTurnstile } from '../worker/turnstile.ts';
 
 const SITE = 'https://site.test';
 const ENV = { TARVENT_API_KEY: 'test-key', TARVENT_ACCOUNT_ID: '111', TARVENT_AUDIENCE_ID: '222' };
@@ -54,7 +57,7 @@ beforeEach(() => {
   answer = () => data({ createContact: { id: '9' } });
   globalThis.fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body);
-    sent.push({ url: String(url), headers: new Headers(init.headers), query: body.query, variables: body.variables });
+    sent.push({ url: String(url), headers: new Headers(init.headers), query: body.query, variables: body.variables, body });
     return answer(body);
   };
   errors = [];
@@ -324,6 +327,99 @@ test('the rate limit counts per address, and refuses with "rate"', async () => {
   assert.deepEqual(third.body, { ok: false, error: 'rate' });
   assert.deepEqual(keys, ['203.0.113.9', '2001:db8:aa:bb::/64', '203.0.113.9']);
   assert.equal(sent.length, 2);
+});
+
+// Turnstile (a site with the TURNSTILE_SECRET_KEY secret)
+
+const TURNSTILE_ENV = { ...ENV, TURNSTILE_SECRET_KEY: 'test-secret' };
+/** siteverify's answer for each token; Tarvent as before. */
+const verdicts = (passing) => (body) =>
+  body.secret !== undefined
+    ? new Response(JSON.stringify({ success: passing.includes(body.response) }), { status: 200, headers: { 'content-type': 'application/json' } })
+    : data({ createContact: { id: '9' } });
+const toSiteverify = () => sent.filter((c) => c.url === SITEVERIFY);
+const toTarvent = () => sent.filter((c) => c.url === TARVENT_GRAPHQL);
+
+test('without the Turnstile secret nothing asks siteverify, token or not', async () => {
+  assert.deepEqual((await json(await signup())).body, { ok: true });
+  assert.deepEqual((await json(await signup({ 'cf-turnstile-response': 'some-token' }))).body, { ok: true });
+  assert.equal(toSiteverify().length, 0);
+  assert.equal(toTarvent().length, 2);
+});
+
+test('with the secret: a passed token signs up; siteverify gets the secret, the token and the IP address', async () => {
+  answer = verdicts(['good-token']);
+  const res = await json(await signup({ 'cf-turnstile-response': 'good-token' }, { env: TURNSTILE_ENV }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { ok: true });
+  assert.deepEqual(toSiteverify().map((c) => c.body), [{ secret: 'test-secret', response: 'good-token', remoteip: '203.0.113.9' }]);
+  assert.equal(toTarvent().length, 1);
+  assert.equal(sent[0].url, SITEVERIFY, 'siteverify first, then Tarvent');
+});
+
+test('with the secret: no token, or one that did not pass, answers "challenge" and reaches nobody but siteverify', async () => {
+  answer = verdicts(['good-token']);
+  const noToken = await json(await signup({}, { env: TURNSTILE_ENV }));
+  const empty = await json(await signup({ 'cf-turnstile-response': '' }, { env: TURNSTILE_ENV }));
+  const failed = await json(await signup({ 'cf-turnstile-response': 'bad-token' }, { env: TURNSTILE_ENV }));
+  const tooLong = await json(await signup({ 'cf-turnstile-response': 'x'.repeat(MAX_TOKEN + 1) }, { env: TURNSTILE_ENV }));
+  for (const res of [noToken, empty, failed, tooLong]) {
+    assert.equal(res.status, 403);
+    assert.deepEqual(res.body, { ok: false, error: 'challenge' });
+  }
+  // Only the token that could pass was asked about.
+  assert.deepEqual(toSiteverify().map((c) => c.body.response), ['bad-token']);
+  assert.equal(toTarvent().length, 0);
+  assert.equal(logs.length, 4);
+  for (const line of logs) {
+    assert.match(line, /^newsletter: refused/);
+    assert.doesNotMatch(line, /@/);
+  }
+});
+
+test('with the secret: siteverify unreachable or answering nonsense refuses (fails closed), and no log line holds the secret', async () => {
+  answer = (body) => {
+    if (body.secret !== undefined) throw new Error('network down');
+    return data({ createContact: { id: '9' } });
+  };
+  const down = await json(await signup({ 'cf-turnstile-response': 'good-token' }, { env: TURNSTILE_ENV }));
+  answer = (body) => (body.secret !== undefined ? new Response('<html>busy</html>', { status: 502 }) : data({}));
+  const nonsense = await json(await signup({ 'cf-turnstile-response': 'good-token' }, { env: TURNSTILE_ENV }));
+  answer = (body) => (body.secret !== undefined ? new Response('{"success":"true"}', { status: 200 }) : data({}));
+  const notTrue = await json(await signup({ 'cf-turnstile-response': 'good-token' }, { env: TURNSTILE_ENV }));
+  for (const res of [down, nonsense, notTrue]) assert.deepEqual(res.body, { ok: false, error: 'challenge' });
+  assert.equal(toTarvent().length, 0);
+  assert.ok(errors.some((e) => /^turnstile: siteverify failed/.test(e)));
+  for (const line of [...errors, ...logs]) assert.doesNotMatch(line, /test-secret/);
+});
+
+test('with the secret: the honeypot, a post without the script, an unusable address and a missing setup answer as before, without asking siteverify', async () => {
+  answer = verdicts(['good-token']);
+  const token = { 'cf-turnstile-response': 'good-token' };
+  assert.deepEqual((await json(await signup({ ...token, website: 'x' }, { env: TURNSTILE_ENV }))).body, { ok: true });
+  assert.deepEqual((await json(await signup(token, { env: TURNSTILE_ENV, headers: { accept: '*/*' } }))).body, { ok: true });
+  assert.deepEqual((await json(await signup({ ...token, email: 'reader' }, { env: TURNSTILE_ENV }))).body, { ok: false, error: 'invalid' });
+  const bare = await json(await signup(token, { env: { ...TURNSTILE_ENV, TARVENT_API_KEY: '' } }));
+  assert.deepEqual(bare.body, { ok: false, error: 'failed' });
+  assert.equal(sent.length, 0);
+});
+
+test('with the secret: the rate limit counts only sign-ups that passed the check', async () => {
+  answer = verdicts(['good-token']);
+  const keys = [];
+  const env = { ...TURNSTILE_ENV, NEWSLETTER_LIMIT: { limit: async ({ key }) => (keys.push(key), { success: true }) } };
+  await signup({ 'cf-turnstile-response': 'bad-token' }, { env });
+  await signup({ 'cf-turnstile-response': 'good-token' }, { env });
+  assert.deepEqual(keys, ['203.0.113.9']);
+});
+
+test('verifyTurnstile: no secret or no token is false without a request', async () => {
+  assert.equal(await verifyTurnstile('', 'token'), false);
+  assert.equal(await verifyTurnstile('secret', ''), false);
+  assert.equal(sent.length, 0);
+  answer = () => new Response(JSON.stringify({ success: true }), { status: 200 });
+  assert.equal(await verifyTurnstile('secret', 'token'), true);
+  assert.deepEqual(sent[0].body, { secret: 'secret', response: 'token' }, 'no remoteip without an address');
 });
 
 test('limitKey: IPv4 as it is, IPv6 by its /64', () => {

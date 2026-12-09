@@ -19,6 +19,15 @@
  * people don't read the hint). Escape closes it too. Then the focus goes to
  * the notice in the page, which stays. Without `dialogButton`, only the notice.
  *
+ * With `turnstileSiteKey` the form carries a Cloudflare Turnstile widget, for a
+ * Worker with the TURNSTILE_SECRET_KEY secret (worker/newsletter.ts): bots
+ * running a real browser got past the script check in December 2026. Nothing
+ * loads with the page: the widget's script comes from challenges.cloudflare.com
+ * only once the visitor touches the form (focus or a tap), and it stays out of
+ * sight unless Turnstile asks the visitor to click (`interaction-only`). A
+ * press of the button before the check is done waits for it. A failed check
+ * reads `texts.challenge` (default: `texts.failed`) below the field.
+ *
  * The site passes the words in the page's language through `texts`, and the
  * look through `classes`. The slot holds the note under the form, such as
  * "You'll get a link to confirm" with the privacy link. The kit's rules only
@@ -48,6 +57,11 @@ interface Props {
     /** When the Worker refused the address: "Please check the email address." */
     invalid: string;
     /**
+     * With `turnstileSiteKey`, when the spam check didn't pass or couldn't run:
+     * "The spam check didn't go through. Please try again." Default: `failed`.
+     */
+    challenge?: string;
+    /**
      * The dialog's one button: "OK, I'll check my inbox and spam folder". With
      * it, the notice first shows as a dialog with the address in it; without
      * it, only in the page.
@@ -58,6 +72,11 @@ interface Props {
   endpoint?: string;
   /** The email field's id; a page with two forms gives each its own. Default: newsletter-email */
   id?: string;
+  /**
+   * The site's public Cloudflare Turnstile site key: the form gets the widget.
+   * The site's Worker then needs the matching TURNSTILE_SECRET_KEY secret.
+   */
+  turnstileSiteKey?: string;
   classes?: {
     form?: string;
     /** The field and the button. */
@@ -66,6 +85,12 @@ interface Props {
     button?: string;
     /** The line a failure is read out in. */
     status?: string;
+    /**
+     * The box the Turnstile widget appears in, when Turnstile asks for a click.
+     * It has no height until then and gets `data-turnstile-shown` when the
+     * widget shows: `data-[turnstile-shown]:mt-3` gives it room only then.
+     */
+    turnstile?: string;
     /** The notice after the sign-up: its box, the mail icon and the two lines. */
     sent?: string;
     icon?: string;
@@ -84,7 +109,8 @@ interface Props {
   };
 }
 
-const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', classes = {} } = Astro.props;
+const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', turnstileSiteKey, classes = {} } = Astro.props;
+const siteKey = turnstileSiteKey?.trim() || undefined;
 ---
 
 <form
@@ -95,6 +121,8 @@ const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', clas
   data-lang={lang}
   data-failed={texts.failed}
   data-invalid={texts.invalid}
+  data-challenge={siteKey ? (texts.challenge ?? texts.failed) : undefined}
+  data-turnstile-sitekey={siteKey}
 >
   <input type="hidden" name="lang" value={lang} />
   {/* A field people don't see: bots that fill every field get a quiet "ok" and nothing happens. */}
@@ -116,6 +144,7 @@ const { lang, texts, endpoint = '/api/newsletter', id = 'newsletter-email', clas
     />
     <button type="submit" class={classes.button}>{texts.button}</button>
   </div>
+  {siteKey && <div class={classes.turnstile} data-newsletter-turnstile />}
   <p class={classes.status} data-newsletter-status role="status" aria-live="polite"></p>
   <div class={classes.sent} data-newsletter-sent tabindex="-1" hidden>
     <svg
