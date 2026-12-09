@@ -27,7 +27,7 @@ already wired to the kit.
 | Contact Worker | `…/worker/contact.ts` + `schema.sql` | POST handler: honeypot, Turnstile, rate limit, D1 log, Resend delivery; `contactCleanup()` for the hourly cron: IP addresses go after a day, stored submissions after 30 days |
 | Family palette | `…/styles/family.css`, `…/styles/themes/<product>.css` | opt-in: the stage every .music site shares, the four product keys, and each product's curtain and light |
 | Dark mode | `…/components/ThemeHead.astro`, `ThemeToggle.astro`, `…/lib/score-scheme.js` | opt-in: light or dark before the first paint (the visitor's pick, else the system), the header toggle, OSMD scores in the site's dark tokens |
-| Newsletter | `…/components/NewsletterForm.astro`, `…/worker/newsletter.ts` | the footer sign-up for a site's Tarvent audience with double opt-in, the notice that says to confirm (and to look in the spam folder), optionally first as a dialog that waits for its button, one reminder for whoever hasn't confirmed a day later, and the deletion of sign-ups still unconfirmed after 30 days; only the form's script signs anyone up |
+| Newsletter | `…/components/NewsletterForm.astro`, `…/worker/newsletter.ts` | the footer sign-up for a site's Tarvent audience with double opt-in, the notice that says to confirm (and to look in the spam folder), optionally first as a dialog that waits for its button, one reminder for whoever hasn't confirmed a day later, and the deletion of sign-ups still unconfirmed after 30 days; only the form's script signs anyone up, and optionally only after a Cloudflare Turnstile check |
 | Languages | `…/components/LanguageMenu.astro`, `…/worker/language.ts` | opt-in: the header's language menu (a pick is kept in the `lang` cookie) and the Worker that sends each visitor to their language |
 | Sticky header | `…/components/StickyHeader.astro`, `…/lib/sticky-header.js` | the header element that stays at the top while the page scrolls, the scroll padding that keeps headings and focus below it, `--sticky-header-h` and `visibleTop()` for the site's other sticky bars and scrolling scripts |
 
@@ -516,14 +516,16 @@ never confirmed (Thomas, 2026-11-26).
 |---|---|---|
 | `NewsletterForm` | `…/components/NewsletterForm.astro` | one email field and a button; after the sign-up a notice in its place: confirm with the link in the mail, look in the spam folder; with `texts.dialogButton` the notice comes first as a dialog over the page, with the typed address, until its button is pressed |
 | `createNewsletter` | `…/worker/newsletter.ts` | `POST /api/newsletter` puts the address into the site's Tarvent audience; `newsletterCron()` is the hourly reminder and cleanup |
+| `verifyTurnstile`, `turnstileWidget` | `…/worker/turnstile.ts`, `…/lib/turnstile.js` | Turnstile's server check and the widget that loads only when a visitor touches the form; the newsletter uses both, a site's own forms can too |
 
 What happens:
 
 1. The visitor types an address. The form posts it with the page's language
    and a field people don't see (`website`, the honeypot).
 2. The Worker checks it: POST only, from the site itself, at most 16 KB, an
-   address, the honeypot, sent by the form's script (it asks for JSON), and
-   the rate limit if the site binds one. Then it calls Tarvent's
+   address, the honeypot, sent by the form's script (it asks for JSON), a
+   passed Turnstile check if the site turned Turnstile on, and the rate limit
+   if the site binds one. Then it calls Tarvent's
    `createContact` in the site's audience with the language and the
    visitor's IPv4 address.
 3. The audience requires double opt-in, so Tarvent mails the confirm link.
@@ -553,7 +555,8 @@ What happens:
    `doi-cleanup:` with the ids it deleted, or "none".
 
 The answers are JSON for the form's script: `{"ok":true}`, or `{"ok":false}`
-with an `error` (`invalid`, `rate`, `failed`, `origin`, `method`). An address
+with an `error` (`invalid`, `rate`, `challenge`, `failed`, `origin`,
+`method`). An address
 that is already in the audience gets the same `{"ok":true}` as a new one, so
 the form never tells whether someone is subscribed, and so does a filled
 honeypot, which sends nothing. So does a post that doesn't ask for JSON: only
@@ -569,6 +572,34 @@ it and scripts of their own, from hosting networks. Those strangers got
 confirm mails and the reminder they never asked for, and mail filters that
 open every link in a mail "confirmed" a few of them, seconds after a mail
 went out.
+
+**Why Turnstile** (2026-12-09): the script check held for a few hours. From
+8 December a bot drove a real browser, which runs the script: 25 strangers
+signed up on practicebird.com and 22 on osmd-wp.com within a day, 21 of them
+on both, and practicebird.com's contact form got 26 "Test User" messages
+with strangers' addresses. A site that sees this turns Turnstile on:
+
+- the form's `turnstileSiteKey`: the site's public Turnstile site key
+  (Cloudflare dashboard → Turnstile, one widget per site, its domain and the
+  workers.dev preview as host names, mode "Managed"), and
+- the Worker secret `TURNSTILE_SECRET_KEY` of the same widget
+  (`npx wrangler secret put TURNSTILE_SECRET_KEY`).
+
+Then a sign-up needs a token that siteverify passed; without one the answer
+is `{"ok":false,"error":"challenge"}`, nothing reaches Tarvent, and one
+`newsletter: refused` line is written. It fails closed: when siteverify
+can't be asked, nobody signs up. The secret without the site key would
+refuse everyone, so put the secret in after the form with the site key is
+live. In the browser, Turnstile's script loads from challenges.cloudflare.com
+only once the visitor touches the form, the widget stays out of sight unless
+Turnstile asks for a click (`interaction-only`), a press of the button waits
+for the check, and a failed one reads `texts.challenge`. The privacy page
+has to name it (Cloudflare checks that a person is sending the form, and our
+server passes the visitor's IP address to Cloudflare for it). Locally, use
+Cloudflare's test keys: site key `1x00000000000000000000AA` with secret
+`1x0000000000000000000000000000000AA` (passes) or
+`2x0000000000000000000000000000000AA` (fails); site key
+`3x00000000000000000000FF` always asks for the click.
 
 In the site:
 
@@ -613,7 +644,10 @@ import NewsletterForm from '@phonicscore/astro-kit/components/NewsletterForm.ast
     failed: "That didn't work. Please try again in a moment.",
     invalid: 'Please check the email address.',
     dialogButton: "OK, I'll check my inbox and spam folder",
+    // Only with turnstileSiteKey:
+    challenge: "The spam check didn't go through. Please try again.",
   }}
+  turnstileSiteKey="0x4AAAA…"
   classes={{
     row: '…', input: '…', button: '…', status: '…', sent: '…', icon: '…', sentTitle: '…', sentText: '…',
     dialog: 'rounded-2xl bg-white text-navy backdrop:bg-navy/80', dialogButton: '…',

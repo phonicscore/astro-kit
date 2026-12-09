@@ -20,7 +20,8 @@
  *
  * Answers are JSON for the form's script: {"ok":true}, or {"ok":false} with
  * an `error`: "invalid" (no usable address), "rate" (too many sign-ups from
- * this address), "failed" (Tarvent or the setup), "origin" (posted from
+ * this address), "challenge" (no passed Turnstile check, when the site turned
+ * Turnstile on), "failed" (Tarvent or the setup), "origin" (posted from
  * another site), "method". An address that is already in the audience gets
  * the same {"ok":true} as a new one, so the form never tells whether someone
  * is subscribed. A filled honeypot gets {"ok":true} and nothing happens.
@@ -34,6 +35,17 @@
  * the script, and it was ours. The strangers got confirm mails they never
  * asked for; mail filters that open every link confirmed some of them.
  * Each dropped post writes one `newsletter: dropped` line (never the address).
+ *
+ * The script check didn't hold for long: from 8 December a bot drove a real
+ * browser, which runs the script, and signed strangers up on practicebird.com
+ * and osmd-wp.com again (25 and 22 in a day, the same addresses on both). So
+ * a site can turn Cloudflare Turnstile on: with a TURNSTILE_SECRET_KEY secret
+ * every sign-up needs a token from the form's widget (NewsletterForm's
+ * `turnstileSiteKey`) that siteverify says passed (worker/turnstile.ts).
+ * Without a token, or with one that didn't pass, the answer is
+ * {"ok":false,"error":"challenge"}, nothing reaches Tarvent, and one
+ * `newsletter: refused` line is written. A site without the secret checks
+ * nothing, as before.
  *
  *   // worker/newsletter.ts in a site
  *   import { createNewsletter } from '@phonicscore/astro-kit/worker/newsletter.ts';
@@ -53,6 +65,9 @@
  *   TARVENT_AUDIENCE_ID   var: the site's audience
  *   NEWSLETTER_LIMIT      optional rate-limit binding: sign-ups per visitor
  *                         address (IPv4, or the /64 of an IPv6 address)
+ *   TURNSTILE_SECRET_KEY  optional secret: every sign-up needs a passed
+ *                         Turnstile check; set it only together with the
+ *                         form's `turnstileSiteKey`, or nobody can sign up
  *   DOI_REMINDER_DRY_RUN  optional, "1" in .dev.vars: the cron logs whom it
  *                         would remind or delete and changes nothing
  * plus an hourly Cron Trigger (any minute) and Workers Logs, where every run
@@ -65,6 +80,7 @@
  */
 import { BASELINE_SECURITY_HEADERS } from './analytics.ts';
 import { limitKey, type RateLimit } from './rate-limit.ts';
+import { TURNSTILE_FIELD, verifyTurnstile } from './turnstile.ts';
 
 // Both lived here before the Usermaven proxy counted visitors too (worker/rate-limit.ts).
 export { limitKey };
@@ -75,6 +91,11 @@ export interface NewsletterEnv {
   TARVENT_ACCOUNT_ID?: string;
   TARVENT_AUDIENCE_ID?: string;
   NEWSLETTER_LIMIT?: RateLimit;
+  /**
+   * With it, a sign-up needs a token from the form's Turnstile widget that
+   * siteverify passes; pair it with NewsletterForm's `turnstileSiteKey`.
+   */
+  TURNSTILE_SECRET_KEY?: string;
   /** "1": the reminder logs whom it would remind and sends nothing (local tests). */
   DOI_REMINDER_DRY_RUN?: string;
 }
@@ -276,6 +297,11 @@ export function createNewsletter(options: NewsletterOptions): Newsletter {
     }
 
     const ip = request.headers.get('CF-Connecting-IP') ?? '';
+    // Turnstile, when the site turned it on: no passed check, no sign-up (and it fails closed).
+    if (env.TURNSTILE_SECRET_KEY && !(await verifyTurnstile(env.TURNSTILE_SECRET_KEY, form[TURNSTILE_FIELD] ?? '', ip))) {
+      console.log('newsletter: refused a sign-up without a passed Turnstile check');
+      return answer({ ok: false, error: 'challenge' }, 403);
+    }
     if (env.NEWSLETTER_LIMIT && ip) {
       const { success } = await env.NEWSLETTER_LIMIT.limit({ key: limitKey(ip) });
       if (!success) return answer({ ok: false, error: 'rate' }, 429);
