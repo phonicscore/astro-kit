@@ -16,8 +16,8 @@ already wired to the kit.
 | Share cards | `ogImages` option of the preset | a 1200×630 link-preview PNG for every page at `/og/<slug>.png`, themed per site; on by default |
 | `SeoHead` | `…/components/SeoHead.astro` | title, description, canonical, hreflang, Open Graph + Twitter cards, schema.org graph, favicons; `og:type` article with its times for article pages; `feeds` links the blog's RSS feed |
 | Feeds | `…/lib/rss.js` | `rssResponse()` writes a blog's RSS 2.0 feed from an Astro endpoint, newest post first |
-| `Analytics` | `…/components/Analytics.astro` | Usermaven, cookieless (no banner), production-only, nothing kept in the browser's storage; `src` and `trackingHost` for a proxy on the site's own domain |
-| `track()` | `…/lib/track.js` | Usermaven custom events for goals and funnels (a file opened, a result downloaded); does nothing without `Analytics` |
+| `Analytics` | `…/components/Analytics.astro` | Usermaven, cookieless (no banner), production-only, nothing kept in the browser's storage; a visit counts from the visitor's first real input, or at once with `waitForInput={false}`; `src` and `trackingHost` for a proxy on the site's own domain |
+| `track()` | `…/lib/track.js` | Usermaven custom events for goals and funnels (a file opened, a result downloaded), with `{ now: true }` for a click that leaves the page; does nothing without `Analytics` |
 | `Breadcrumbs`, `Prose` | `…/components/*.astro` | visible breadcrumb trail (`label` names it for screen readers, in the page's language); the wrapper for rendered Markdown |
 | `FromVienna` | `…/components/FromVienna.astro` | the "From Vienna with music" sign-off for the bottom of every page, a link to https://phonicscore.com: `<FromVienna />` on dark grounds, `<FromVienna ink="original" />` on light ones; `class` sizes the link |
 | Base styles | `…/styles/base.css` | underlined text links, long words that break, focus rings, the flyout hover bridge, layout for the content transforms |
@@ -343,6 +343,56 @@ Thomas, 2026-11-17): every write to a key starting with `usermaven_` is
 dropped, the queue stays in memory, and entries from earlier visits are
 removed. An event that cannot be sent is lost when the visitor leaves the page.
 
+### A visit counts from the first real input
+
+**Rule (Thomas, 2026-12-25, since 1.25.0):** the statistics count people, not
+the programs that open a page and do nothing. The page fetches Usermaven's
+script ahead, but runs it, and with it sends the page view, only when the
+visitor moves the mouse, touches the screen, turns the wheel, clicks or presses
+a key (`lib/first-input.js`, `lib/usermaven-loader.js`). Events a script makes
+up don't count, and neither does scrolling alone, which programs do too.
+
+What follows from it:
+
+- **Numbers from before and after don't compare.** They fall on the day a site
+  takes 1.25.0, because the programs are gone. Note that day wherever the
+  numbers are read.
+- A person who opens a page, reads what is on the screen and leaves without
+  touching anything is not counted. Every page starts anew: remembering the
+  input of the page before would need the browser's storage.
+- A program that moves a real mouse in a real browser is still counted.
+- **A page people only reach by something they did** counts at once: a form's
+  thank-you page, the page after a purchase, the page behind a confirm link.
+  Goals are often such a page's own page view, and nobody has to touch it.
+  Never use it for a page anyone can simply open.
+
+  ```astro
+  <Analytics usermavenKey={key} isProduction={isProduction} waitForInput={false} />
+  ```
+
+- **A page that finds out in the browser** that a person just did something,
+  such as a form that comes back to its own page with `?sent=1`, calls
+  `startCounting()` from `…/lib/track.js`.
+- **Events wait too.** `track()` can be called at any time; what it gets before
+  the first input is sent after it. `{ now: true }` is for the two kinds that
+  can't wait: a click that leaves the page, and an event that proves a person by
+  itself, such as a purchase the shop reports. Never for an event any page view
+  sends.
+
+  ```js
+  track('store_click', { store: 'ios' }, { now: true });
+  setTimeout(() => location.assign(href), 250);
+  ```
+
+- **In a test browser** send a real input before you expect a page view:
+  Playwright's `page.mouse.move()` to two different places, or a key.
+  `dispatchEvent()` is not one.
+
+On the site's own domain (`trackingHost="/um"`) events go by
+`navigator.sendBeacon`, which outlives the page: the first input is often the
+tap on a link that leaves it. Without it, WebKit lost the event of a first tap
+on a store button 8 times in 8.
+
 ## Usermaven proxy
 
 **Rule (Thomas, 2026-11-24):** a site that sends its statistics through its
@@ -461,7 +511,8 @@ Engine Robots" may be ticked there; VPN, TOR, Datacenter, Public Proxies and
 Web Proxies stay unticked. It has hidden every page view of two kit sites
 after their move to the proxy. The setting only hides events: unticking
 brings the history back. Check it on the day a site goes onto `/um/`, with a
-test visit that shows up in Usermaven itself.
+test visit that shows up in Usermaven itself (move the mouse or touch the page:
+an untouched page sends nothing).
 
 **The build note.** After every build the preset looks through the site's
 `worker/` folder. A file that names `events.usermaven.com` and does not import
@@ -1150,7 +1201,8 @@ run on every pull request and on `main` (`.github/workflows/test.yml`).
 They cover the language redirect (every redirect the sites rely on, and that
 no address leads off the site), the default share-card fonts (every letter
 of the sites' Latin-script languages), the Usermaven storage guard, run as the
-text the page gets, with a stand-in Storage, and the video rule's check over
+text the page gets, with a stand-in Storage, the rule for the first real input
+and the loader that waits for it, run the same way, and the video rule's check over
 small pages and a temporary build folder, and the feed writer and the feed
 rule's check the same way, the Usermaven proxy with `fetch` replaced (nothing
 reaches Usermaven), the proxy note over temporary site folders, and the newsletter sign-up and its
@@ -1174,7 +1226,10 @@ only here.
   every site, by Thomas's decision (2026-10-31), and so does "PhonicScore
   GmbH" in each site's own footer. Privacy defaults reach every site too
   (1.12.0, Thomas's decision of 2026-11-17): Usermaven's script stores
-  nothing in the visitor's browser (see "Analytics"). The video check runs on
+  nothing in the visitor's browser (see "Analytics"). So does the way visits
+  are counted (1.25.0, Thomas's decision of 2026-12-25): from the visitor's
+  first real input, so programs that only open pages are not counted (see "A
+  visit counts from the first real input"). The video check runs on
   every site too (1.15.0, Thomas's rule of 2026-11-18): it changes no output,
   and fails a build only on a `VideoObject` that Google would reject (see
   "Videos"). So does the feed check (1.17.0, Thomas's rule of 2026-11-19): it

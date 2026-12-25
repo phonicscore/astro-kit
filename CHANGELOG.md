@@ -5,6 +5,29 @@ Versions are git tags, and follow semver: patch = fixes, minor = features
 own code. Sites depend on `#semver:^1.0.0`, so every patch and minor reaches
 them on `npm update` and no major ever does by surprise.
 
+## 1.25.0 — 2026-12-25
+
+- **A visit counts from the first real input** (`components/Analytics.astro`,
+  `lib/usermaven-loader.js`, `lib/first-input.js`; Thomas, 2026-12-25).
+  Programs that open a page and do nothing were counted as visitors. Now the
+  page fetches Usermaven's script ahead, but runs it and sends the page view
+  only when the visitor moves the mouse, touches, turns the wheel, clicks or
+  presses a key. **The numbers fall on the day a site takes this version and
+  don't compare with those before.** README, "A visit counts from the first
+  real input".
+- **Check your thank-you pages.** A page people only reach by something they
+  did (a form's thank-you page, the page after a purchase or a confirm link)
+  should count at once: `<Analytics waitForInput={false}>`, or
+  `startCounting()` from `lib/track.js` when only the browser knows. Without
+  it such a page keeps working, but a visitor who closes it untouched is
+  missing from its goal.
+- **`track(event, properties, { now: true })`** for a click that leaves the
+  page and for an event that proves a person by itself (a purchase): sent at
+  once, without waiting for an input or for the next batch.
+- **Events go by `navigator.sendBeacon`** when `trackingHost` is a path on the
+  site's own domain, so what a leaving click reports arrives in Safari too. A
+  site that set `data-use-beacon-api` itself can drop that code.
+
 ## 1.24.0 — 2026-12-09
 
 - **Turnstile for the newsletter, opt-in** (`worker/newsletter.ts`,
