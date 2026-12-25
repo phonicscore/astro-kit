@@ -4,6 +4,12 @@
  * nothing unless this is the production build AND a key is set, so previews
  * and local builds never report page views. Place it inside <head>.
  *
+ * A visit counts from the first real input on the page (mouse, touch, wheel,
+ * key), so programs that only open pages are not counted: README "Analytics".
+ * `waitForInput={false}` is for pages people only reach by something they did,
+ * a form's thank-you page or the page after a purchase: those count at once, or
+ * the goal is lost when the visitor closes the page without touching it.
+ *
  * Usermaven's script reads its settings from data attributes on its own script
  * tag and starts itself (an `init` call is no longer read). Cookieless is
  * `data-privacy-policy="strict"`; `data-ip-policy="strict"` has Usermaven drop
@@ -14,15 +20,16 @@
  * events.usermaven.com): the browser then talks to the site only. A relative
  * `trackingHost` ("/um") keeps previews on their own origin.
  *
- * The loader is a plain string injected with set:html. Script content in Astro
- * is raw text: an expression such as {`...`} written inside <script> is emitted
- * literally, which leaves the browser a block holding an unused string. Values
- * go in through JSON.stringify with "<" escaped, so they can never close the tag.
+ * The script is text injected with set:html (lib/usermaven-guard.js, then
+ * lib/usermaven-loader.js). Script content in Astro is raw text: an expression
+ * such as {`...`} written inside <script> is emitted literally, which leaves
+ * the browser a block holding an unused string.
  *
- * The same script first runs the guard of lib/usermaven-guard.js: Usermaven's
- * script then stores nothing in the browser, its retry queue stays in memory.
+ * The guard comes first: Usermaven's script then stores nothing in the browser,
+ * its retry queue stays in memory.
  */
 import { usermavenGuard } from '../lib/usermaven-guard.js';
+import { usermavenLoader } from '../lib/usermaven-loader.js';
 
 interface Props {
   usermavenKey: string;
@@ -31,25 +38,24 @@ interface Props {
   src?: string;
   /** Where events go: Usermaven's host, or the site's own proxy path. */
   trackingHost?: string;
+  /** false on pages only reached by a person's action (thank-you pages): counted at once. */
+  waitForInput?: boolean;
 }
 const {
   usermavenKey,
   isProduction,
   src = 'https://t.usermaven.com/lib.js',
   trackingHost = 'https://events.usermaven.com',
+  waitForInput = true,
 } = Astro.props;
 const run = isProduction && usermavenKey !== '';
-const js = (value: string) => JSON.stringify(value).replace(/</g, '\\u003c');
-const loader =
-  '(function(){window.usermaven=window.usermaven||function(){(window.usermavenQ=window.usermavenQ||[]).push(arguments)};' +
-  'var s=document.createElement("script");s.defer=!0;' +
-  `s.src=${js(src)};` +
-  `s.setAttribute("data-key",${js(usermavenKey)});` +
-  `s.setAttribute("data-tracking-host",${js(trackingHost)});` +
-  's.setAttribute("data-autocapture","true");' +
-  's.setAttribute("data-privacy-policy","strict");' +
-  's.setAttribute("data-ip-policy","strict");' +
-  'var f=document.getElementsByTagName("script")[0];f.parentNode.insertBefore(s,f);})();';
 ---
 
-{run && <script is:inline set:html={usermavenGuard + loader} />}
+{
+  run && (
+    <script
+      is:inline
+      set:html={usermavenGuard + usermavenLoader({ key: usermavenKey, src, trackingHost, waitForInput })}
+    />
+  )
+}
