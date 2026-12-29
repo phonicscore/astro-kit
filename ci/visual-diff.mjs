@@ -344,10 +344,39 @@ async function shoot(context, origin, url, /** @type {string[]} */ animated) {
     if (animated.length) await page.evaluate(stillImages, animated);
     await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
     await page.waitForTimeout(300);
-    const png = await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' });
+    // Twice Playwright's 30 seconds: a page of 20,000 px needs up to 26 on a slow runner.
+    const png = await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide', timeout: 60_000 });
     return { png, errors };
   } finally {
     await page.close();
+  }
+}
+
+/**
+ * One page at one width, with a second try. A screenshot sometimes never
+ * comes back on a small runner that renders eight pages at once, mostly on
+ * very long pages. That says nothing about the site, so the page gets one more
+ * try in a fresh context; every other page goes on meanwhile. Stuck twice
+ * fails the comparison, and the message names the page.
+ *
+ * @returns {Promise<Shot>}
+ */
+async function shootTwice(browser, viewport, context, origin, url, /** @type {string[]} */ animated) {
+  const timedOut = (/** @type {unknown} */ e) => e instanceof Error && e.name === 'TimeoutError';
+  try {
+    return await shoot(context, origin, url, animated);
+  } catch (e) {
+    if (!timedOut(e)) throw e;
+  }
+  console.log(`stuck, trying again: ${url} (${viewport.name})`);
+  const fresh = await contextFor(browser, viewport);
+  try {
+    return await shoot(fresh, origin, url, animated);
+  } catch (e) {
+    if (!timedOut(e)) throw e;
+    throw new Error(`${url} (${viewport.name}) got stuck twice`, { cause: e });
+  } finally {
+    await fresh.close();
   }
 }
 
@@ -435,8 +464,8 @@ async function main() {
       const { before, after } = contexts.get(viewport.name);
       const pair = () =>
         Promise.all([
-          shoot(before, origin(beforeServer), url, animated),
-          shoot(after, origin(afterServer), url, animated),
+          shootTwice(browser, viewport, before, origin(beforeServer), url, animated),
+          shootTwice(browser, viewport, after, origin(afterServer), url, animated),
         ]);
       let [a, b] = await pair();
       let changed = comparePngs(a.png, b.png);
